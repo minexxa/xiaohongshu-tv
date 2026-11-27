@@ -43,6 +43,15 @@ class FeedApi {
 
     private val client = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        // 小红书把 Accept-Encoding 只有 gzip 的请求判为非浏览器 → 302 到登录页(空feed)。
+        // 必须在 network 层注入完整浏览器声明 "gzip, deflate, br" 才能拿到真实 feed。
+        // 用 networkInterceptor(而非应用层 header)可保留 OkHttp 对 gzip 的透明解压。
+        .addNetworkInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("Accept-Encoding", "gzip, deflate, br")
+                .build()
+            chain.proceed(req)
+        }
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -50,10 +59,7 @@ class FeedApi {
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
-        // 用 HTTP 明文：小红书按 TLS/JA3 指纹把 OkHttp(Java TLS栈) 302 到登录页,
-        // 而 HTTP(80) 无 TLS 握手, 直接 200 返回完整 feed。实测 25条 feed/9视频, 直链5/5可提。
-        // 视频 masterUrl 本身是 HTTPS CDN, 不受影响。
-        private const val BASE_URL = "http://www.xiaohongshu.com"
+        private const val BASE_URL = "https://www.xiaohongshu.com"
         private const val EXPLORE_URL = "$BASE_URL/explore"
         private const val PC_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
