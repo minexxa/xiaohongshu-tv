@@ -6,6 +6,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -28,7 +31,18 @@ import java.util.concurrent.TimeUnit
  */
 class FeedApi {
 
+    /** 内存 Cookie 持久化：让 a1 设备标识在 feed→详情多次请求间保持稳定，降低风控命中 */
+    private val cookieJar = object : CookieJar {
+        private val store = mutableMapOf<String, List<Cookie>>()
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            store[url.host] = cookies
+        }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> =
+            store[url.host] ?: emptyList()
+    }
+
     private val client = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
@@ -78,7 +92,11 @@ class FeedApi {
             val state = parseInitialState(html)
                 ?: return@withContext Result.failure(Exception("SSR 数据缺失"))
             val feeds = state.obj("feed")?.arr("feeds")
-                ?: return@withContext Result.failure(Exception("feed 列表为空"))
+            if (feeds == null || feeds.isEmpty()) {
+                return@withContext Result.failure(
+                    Exception("SSR无feed(html=${html.length}B,可能IP受限)")
+                )
+            }
 
             val items = feeds.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null

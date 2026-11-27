@@ -4,6 +4,7 @@ import com.xiaohongshu.tv.data.history.WatchHistory
 import com.xiaohongshu.tv.data.FeedApi.FeedItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 
@@ -41,11 +42,19 @@ class FeedRepository(private val api: FeedApi = FeedApi()) {
         isLoading = true
         var lastError: Throwable? = null
         try {
-            // 1. 拉 feed 卡片
-            val itemsResult = api.getFeedItems()
-            val items = itemsResult.getOrNull()
+            // 1. 拉 feed 卡片（SSR 偶发空 feed，重试 3 次）
+            var items: List<FeedItem>? = null
+            repeat(3) { attempt ->
+                val r = api.getFeedItems()
+                val got = r.getOrNull()
+                if (!got.isNullOrEmpty()) {
+                    items = got
+                    return@repeat
+                }
+                lastError = r.exceptionOrNull() ?: Exception("feed 返回空")
+                if (attempt < 2) delay(500)
+            }
             if (items == null) {
-                lastError = itemsResult.exceptionOrNull()
                 return@withContext Result.failure(lastError ?: Exception("feed 拉取失败"))
             }
 
@@ -57,13 +66,19 @@ class FeedRepository(private val api: FeedApi = FeedApi()) {
                 return@withContext Result.success(0)
             }
 
-            // 3. 并发取直链（每条一个详情页请求）
-            val resolved = candidates.map { item ->
-                async(Dispatchers.IO) { api.getVideo(item).getOrNull() }
-            }.awaitAll().filterNotNull().filter { !it.playUrl.isNullOrBlank() }
+            // 3. 并发取直链（每条一个详情页请求），保留失败原因便于排查
+            val detailResults = candidates.map { item ->
+                async(Dispatchers.IO) { api.getVideo(item) }
+            }.awaitAll()
+            val resolved = detailResults.mapNotNull { it.getOrNull() }
+                .filter { !it.playUrl.isNullOrBlank() }
 
             if (resolved.isEmpty() && candidates.isNotEmpty()) {
-                return@withContext Result.failure(Exception("视频直链解析失败"))
+                val firstErr = detailResults.firstOrNull { it.isFailure }?.exceptionOrNull()
+                lastError = firstErr
+                return@withContext Result.failure(
+                    firstErr ?: Exception("直链解析失败(${candidates.size}条)")
+                )
             }
 
             // 4. 排序（横屏模式按 tvScore）+ 去重入库
